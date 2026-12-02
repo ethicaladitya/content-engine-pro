@@ -20,6 +20,21 @@ cep_t( JobAggregator::strip_company_prefix( 'Salesloft: HR Enablement Lead', 'Sa
 cep_t( JobAggregator::strip_company_prefix( 'Vested, Inc.: Senior Software Engineer', 'Vested, Inc.' ) === 'Senior Software Engineer' );
 cep_t( JobAggregator::strip_company_prefix( 'Senior Systems Engineer', 'Servebolt' ) === 'Senior Systems Engineer' );
 cep_t( JobAggregator::strip_company_prefix( 'Acme:', 'Acme' ) === 'Acme:' );
+cep_t( JobAggregator::strip_company_prefix( 'Fivetran : Resident Solution Architect', 'Fivetran' ) === 'Resident Solution Architect' );
+cep_t( JobAggregator::strip_company_prefix( '6sense: Staff Security Engineer', '6sense' ) === 'Staff Security Engineer' );
+cep_t( JobAggregator::strip_company_prefix( 'A.B (C): Role', 'A.B (C)' ) === 'Role' );
+
+// Company from a "Company: Title" feed title.
+$company = static function ( string $title ): string {
+	$m = new ReflectionMethod( JobAggregator::class, 'extract_company' );
+	$m->setAccessible( true );
+	return $m->invoke( null, $title, '', new SimpleXMLElement( '<item/>' ) );
+};
+cep_t( 'Fivetran' === $company( 'Fivetran : Principal Software Engineer, Data Lakes' ) );
+cep_t( '6sense' === $company( '6sense: Staff Security Engineer – AppSec' ) );
+cep_t( 'Salesloft' === $company( 'Salesloft: HR Enablement Lead' ) );
+cep_t( '' === $company( 'Senior Systems Engineer' ) );
+cep_t( '' === $company( 'remote work: senior engineer' ) );
 
 cep_t( JobAggregator::build_job_slug( 'Salesloft', 'Salesloft: HR Enablement Lead' ) === 'salesloft-hr-enablement-lead' );
 cep_t( JobAggregator::build_job_slug( 'Salesloft', 'HR Enablement Lead' ) === 'salesloft-hr-enablement-lead' );

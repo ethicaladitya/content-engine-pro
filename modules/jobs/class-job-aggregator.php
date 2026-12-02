@@ -622,8 +622,9 @@ PROMPT
 	 */
 	public static function strip_company_prefix( string $title, string $company ): string {
 		$company = trim( $company );
-		if ( '' !== $company && 0 === stripos( $title, $company . ':' ) ) {
-			$rest = trim( substr( $title, strlen( $company ) + 1 ) );
+		// "Fivetran : Role" (space before the colon) must strip like "Fivetran: Role".
+		if ( '' !== $company && preg_match( '/^' . preg_quote( $company, '/' ) . '\s*:\s*(.*)$/iu', $title, $m ) ) {
+			$rest = trim( $m[1] );
 			return '' !== $rest ? $rest : $title;
 		}
 		return $title;
@@ -651,7 +652,9 @@ PROMPT
 		if ( preg_match( '/\bat\s+([A-Z][^\|\x{2013}-]{2,40})$/u', $title, $m ) ) {
 			return trim( $m[1] );
 		}
-		if ( preg_match( '/^([A-Z][^:]{2,40}):\s+/u', $title, $m ) ) {
+		// "Company: Title" (We Work Remotely). Also "Fivetran : Title" and names that start
+		// with a digit or a lower-case letter when they are one word ("6sense", "monday.com").
+		if ( preg_match( '/^([\p{Lu}\p{N}][^:]{1,40}?|\p{Ll}[^\s:]{1,30})\s*:\s+/u', $title, $m ) ) {
 			return trim( $m[1] );
 		}
 		// Try common RSS extensions
