@@ -51,6 +51,7 @@ class Frontend {
 			add_filter( 'query_loop_block_query_vars', [ $this, 'job_block_query_vars' ], 10, 2 );
 			add_filter( 'render_block',           [ $this, 'inject_job_filter_bar' ], 10, 2 );
 			add_filter( 'posts_where',            [ $this, 'job_search_where' ], 10, 2 );
+			add_filter( 'the_content',            [ $this, 'tidy_job_content' ], 9 );
 		}
 	}
 
@@ -366,6 +367,43 @@ class Frontend {
 	}
 
 	/**
+	 * Display cleanup for job descriptions stored before the import kept their
+	 * structure: a run-on paragraph whose lines were joined with newlines is
+	 * split back into paragraphs, and the trailing "Apply for this position"
+	 * line goes (the job template has its own apply buttons).
+	 *
+	 * @param string $content Post content.
+	 * @return string
+	 */
+	public function tidy_job_content( string $content ): string {
+		if ( ! is_singular( Settings::get( 'jobs_cpt_slug', 'job' ) ) || ! in_the_loop() ) {
+			return $content;
+		}
+		return self::tidy_job_html( $content );
+	}
+
+	/**
+	 * The transformation behind tidy_job_content(), testable without a request.
+	 *
+	 * @param string $html Job description HTML.
+	 * @return string
+	 */
+	public static function tidy_job_html( string $html ): string {
+		$html = (string) preg_replace( '#<p>\s*<a [^>]*>\s*Apply for this position\s*(?:→|&rarr;)?\s*</a>\s*</p>#iu', '', $html );
+		return (string) preg_replace_callback(
+			'#<p>((?:(?!</p>).){400,}?)</p>#su',
+			static function ( array $m ): string {
+				if ( false === strpos( $m[1], "\n" ) ) {
+					return $m[0];
+				}
+				$parts = array_filter( array_map( 'trim', explode( "\n", $m[1] ) ), 'strlen' );
+				return '<p>' . implode( "</p>\n<p>", $parts ) . '</p>';
+			},
+			$html
+		);
+	}
+
+	/**
 	 * The board's search term (?cep_q=), sanitized, at most 100 characters.
 	 */
 	public static function job_search_term(): string {
@@ -563,6 +601,7 @@ class Frontend {
 		<form class="cep-job-filter" method="get" action="<?php echo $base; ?>" role="search" aria-label="<?php esc_attr_e( 'Filter remote jobs', 'content-engine-pro' ); ?>">
 			<div class="cep-job-filter__row">
 				<div class="cep-job-filter__search-wrap">
+					<svg class="cep-job-filter__icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
 					<input type="search" class="cep-job-filter__search" name="cep_q"
 					       value="<?php echo esc_attr( $current['q'] ); ?>"
 					       placeholder="<?php esc_attr_e( 'Search title or company…', 'content-engine-pro' ); ?>" aria-label="<?php esc_attr_e( 'Search', 'content-engine-pro' ); ?>">
@@ -575,6 +614,7 @@ class Frontend {
 							<option value="<?php echo esc_attr( $c ); ?>" <?php selected( $current['company'], $c ); ?>><?php echo esc_html( $c ); ?></option>
 						<?php endforeach; ?>
 					</select>
+					<svg class="cep-job-filter__chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
 				</div>
 
 				<?php if ( $show_location ) : ?>
@@ -587,6 +627,7 @@ class Frontend {
 							<option value="<?php echo esc_attr( $l ); ?>" <?php selected( $current['location'], $l ); ?>><?php echo esc_html( $l ); ?></option>
 						<?php endforeach; ?>
 					</select>
+					<svg class="cep-job-filter__chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
 				</div>
 				<?php endif; ?>
 
@@ -598,6 +639,7 @@ class Frontend {
 							<option value="<?php echo esc_attr( $t ); ?>" <?php selected( $current['type'], $t ); ?>><?php echo esc_html( $t ); ?></option>
 						<?php endforeach; ?>
 					</select>
+					<svg class="cep-job-filter__chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
 				</div>
 				<?php endif; ?>
 

@@ -27,7 +27,7 @@ cep_t( JobAggregator::strip_company_prefix( 'A.B (C): Role', 'A.B (C)' ) === 'Ro
 // Company from a "Company: Title" feed title.
 $company = static function ( string $title ): string {
 	$m = new ReflectionMethod( JobAggregator::class, 'extract_company' );
-	$m->setAccessible( true );
+	if ( PHP_VERSION_ID < 80100 ) { $m->setAccessible( true ); }
 	return $m->invoke( null, $title, '', new SimpleXMLElement( '<item/>' ) );
 };
 cep_t( 'Fivetran' === $company( 'Fivetran : Principal Software Engineer, Data Lakes' ) );
@@ -38,7 +38,7 @@ cep_t( '' === $company( 'remote work: senior engineer' ) );
 // jobs.wordpress.net's posting account is not the employer.
 $wporg_item = new SimpleXMLElement( '<item xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>jobposter</dc:creator></item>' );
 $m = new ReflectionMethod( JobAggregator::class, 'extract_company' );
-$m->setAccessible( true );
+if ( PHP_VERSION_ID < 80100 ) { $m->setAccessible( true ); }
 cep_t( '' === $m->invoke( null, 'WordPress Theme & Plugin Developer', '', $wporg_item ) );
 
 // jobs.wordpress.net job page sidebar.
@@ -62,7 +62,7 @@ cep_t( JobAggregator::build_job_slug( 'Kinsta', 'Kinstant Search Engineer' ) ===
 
 $call = static function ( string $method, ...$args ) {
 	$m = new ReflectionMethod( CareerScraper::class, $method );
-	$m->setAccessible( true );
+	if ( PHP_VERSION_ID < 80100 ) { $m->setAccessible( true ); }
 	return $m->invoke( null, ...$args );
 };
 
@@ -79,5 +79,29 @@ $body = str_repeat( 'Servebolt is a managed hosting company. ', 5 );
 $page = '<div class="entry-content">' . str_repeat( 'Fueled Senior Systems Engineer DevOps Remote. ', 5 ) . '</div>'
 	. '<div class="bde-rich-text breakdance-rich-text-styles"><h2>About</h2><p>' . $body . '</p></div>';
 cep_t( false !== strpos( $call( 'extract_body_html', "<html><body>$page</body></html>" ), 'managed hosting' ) );
+
+// Budget must contain a number.
+$d = JobAggregator::parse_wporg_job_details( '<span class="job-sidebar__detail-label">Budget</span><span class="job-sidebar__detail-value">Not sure we have to explain before confirming</span>' );
+cep_t( '' === $d['salary'] );
+
+// Feed HTML keeps its structure, loses layout wrappers and anything unsafe.
+$wwr = '<p><strong>Headquarters:</strong> Remote - United States</p><div class="content-intro"><div class="x"><div>Reddit is a community.</div></div></div>'
+	. '<p><strong>About the Role</strong></p><p>Build things.&nbsp;</p><ul><li>One</li><li onclick="x()">Two</li></ul>'
+	. '<p></p><script>alert(1)</script><h1>Big</h1><span style="color:red">inline</span> <a href="https://example.com/apply" style="x">apply</a>';
+$h = JobAggregator::description_html( $wwr );
+cep_t( false !== strpos( $h, '<p>Reddit is a community.</p>' ) );
+cep_t( false !== strpos( $h, '<h3>About the Role</h3>' ) );
+cep_t( false !== strpos( $h, '<li>Two</li>' ) && false === strpos( $h, 'onclick' ) );
+cep_t( false === strpos( $h, '<script' ) && false === strpos( $h, 'alert' ) && false === strpos( $h, '<div' ) && false === strpos( $h, '<span' ) );
+cep_t( false !== strpos( $h, '<h2>Big</h2>' ) && false === strpos( $h, '<p></p>' ) && false === strpos( $h, '&nbsp;' ) );
+cep_t( false !== strpos( $h, '<a rel="nofollow noopener" target="_blank" href="https://example.com/apply">apply</a>' ) );
+cep_t( false !== strpos( $h, '<p><strong>Headquarters:</strong> Remote - United States</p>' ) );
+
+// Old run-on descriptions read as paragraphs; the in-text apply line goes.
+$old = '<p>Headquarters: New York' . "\n" . ' ' . str_repeat( 'Maven is a clinic. ', 30 ) . "\n" . 'About the role ' . str_repeat( 'x ', 20 ) . '</p>'
+	. "\n" . '<p><a href="https://weworkremotely.com/x" target="_blank" rel="noopener noreferrer">Apply for this position →</a></p>';
+$t = \ContentEnginePro\Frontend\Frontend::tidy_job_html( $old );
+cep_t( 3 === substr_count( $t, '<p>' ) && false === strpos( $t, 'Apply for this position' ) );
+cep_t( '<p>Short' . "\n" . 'line</p>' === \ContentEnginePro\Frontend\Frontend::tidy_job_html( '<p>Short' . "\n" . 'line</p>' ) );
 
 echo "ok\n";
