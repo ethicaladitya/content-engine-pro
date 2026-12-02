@@ -50,6 +50,7 @@ class Frontend {
 			add_action( 'init',                   [ $this, 'register_job_blocks' ] );
 			add_filter( 'query_loop_block_query_vars', [ $this, 'job_block_query_vars' ], 10, 2 );
 			add_filter( 'render_block',           [ $this, 'inject_job_filter_bar' ], 10, 2 );
+			add_filter( 'posts_where',            [ $this, 'job_search_where' ], 10, 2 );
 		}
 	}
 
@@ -299,23 +300,11 @@ class Frontend {
 
 		// Free-text search on the job title/company (NOT core WP `s`, which would
 		// route to the search template and mix in blog posts with image cards).
-		$q = isset( $_GET['cep_q'] ) ? sanitize_text_field( wp_unslash( $_GET['cep_q'] ) ) : '';
-		if ( $q ) {
-			$query->set( 's', '' ); // disable core search behaviour
-			add_filter( 'posts_search', static function ( $search, $wp_query ) use ( $q ) {
-				global $wpdb;
-				if ( empty( $search ) ) {
-					return $search;
-				}
-				$like = '%' . $wpdb->esc_like( $q ) . '%';
-				// Match title OR company meta.
-				$search = $wpdb->prepare(
-					" AND ( {$wpdb->posts}.post_title LIKE %s OR EXISTS ( SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = {$wpdb->posts}.ID AND pm.meta_key = '_cep_job_company' AND pm.meta_value LIKE %s ) ) ",
-					$like,
-					$like
-				);
-				return $search;
-			}, 10, 2 );
+		// Applied in job_search_where() through the `cep_q` query var. The old
+		// posts_search filter never ran: with `s` empty, $search is empty.
+		$q = self::job_search_term();
+		if ( '' !== $q ) {
+			$query->set( 'cep_q', $q );
 		}
 
 		if ( ! empty( $meta_query ) ) {
@@ -368,7 +357,42 @@ class Frontend {
 			$query_vars['meta_query'] = $meta_query; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
 		}
 
+		$q = self::job_search_term();
+		if ( '' !== $q ) {
+			$query_vars['cep_q'] = $q;
+		}
+
 		return $query_vars;
+	}
+
+	/**
+	 * The board's search term (?cep_q=), sanitized, at most 100 characters.
+	 */
+	public static function job_search_term(): string {
+		$q = isset( $_GET['cep_q'] ) ? sanitize_text_field( wp_unslash( $_GET['cep_q'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		return trim( mb_substr( $q, 0, 100 ) );
+	}
+
+	/**
+	 * Restrict a jobs query carrying `cep_q` to jobs whose title or company
+	 * contains the term.
+	 *
+	 * @param string    $where SQL WHERE clause.
+	 * @param \WP_Query $query The query.
+	 * @return string
+	 */
+	public function job_search_where( string $where, \WP_Query $query ): string {
+		$q = trim( (string) $query->get( 'cep_q' ) );
+		if ( '' === $q ) {
+			return $where;
+		}
+		global $wpdb;
+		$like = '%' . $wpdb->esc_like( $q ) . '%';
+		return $where . $wpdb->prepare(
+			" AND ( {$wpdb->posts}.post_title LIKE %s OR EXISTS ( SELECT 1 FROM {$wpdb->postmeta} cep_pm WHERE cep_pm.post_id = {$wpdb->posts}.ID AND cep_pm.meta_key = '_cep_job_company' AND cep_pm.meta_value LIKE %s ) )",
+			$like,
+			$like
+		);
 	}
 
 	public function diversify_job_archive_disabled( array $posts, \WP_Query $query ): array {
@@ -517,7 +541,7 @@ class Frontend {
 			return;
 		}
 
-		$companies = $this->get_job_meta_values( '_cep_job_company' );
+		$companies = array_values( array_diff( $this->get_job_meta_values( '_cep_job_company' ), self::job_source_labels() ) );
 		$locations = $this->get_job_meta_values( '_cep_job_location' );
 		$types     = $this->get_job_meta_values( '_cep_job_type' );
 
@@ -525,8 +549,14 @@ class Frontend {
 			'company'  => isset( $_GET['company'] ) ? sanitize_text_field( wp_unslash( $_GET['company'] ) ) : '',
 			'location' => isset( $_GET['location'] ) ? sanitize_text_field( wp_unslash( $_GET['location'] ) ) : '',
 			'type'     => isset( $_GET['type'] ) ? sanitize_text_field( wp_unslash( $_GET['type'] ) ) : '',
-			'q'        => isset( $_GET['cep_q'] ) ? sanitize_text_field( wp_unslash( $_GET['cep_q'] ) ) : '',
+			'q'        => self::job_search_term(),
 		];
+
+		// A dropdown with nothing to choose between is noise: every job is
+		// Remote, and the feeds carry no job type. Show it only when it has
+		// two or more values, or one is already selected.
+		$show_location = count( array_unique( array_merge( [ 'Remote' ], $locations ) ) ) > 1 || '' !== $current['location'];
+		$show_type     = count( $types ) > 1 || '' !== $current['type'];
 
 		$base = esc_url( get_post_type_archive_link( $jobs_cpt ) );
 		?>
@@ -547,6 +577,7 @@ class Frontend {
 					</select>
 				</div>
 
+				<?php if ( $show_location ) : ?>
 				<div class="cep-job-filter__select-wrap">
 					<select class="cep-job-filter__select" name="location" aria-label="<?php esc_attr_e( 'Filter by location', 'content-engine-pro' ); ?>">
 						<option value=""><?php esc_html_e( 'All locations', 'content-engine-pro' ); ?></option>
@@ -557,7 +588,9 @@ class Frontend {
 						<?php endforeach; ?>
 					</select>
 				</div>
+				<?php endif; ?>
 
+				<?php if ( $show_type ) : ?>
 				<div class="cep-job-filter__select-wrap">
 					<select class="cep-job-filter__select" name="type" aria-label="<?php esc_attr_e( 'Filter by job type', 'content-engine-pro' ); ?>">
 						<option value=""><?php esc_html_e( 'All types', 'content-engine-pro' ); ?></option>
@@ -566,6 +599,7 @@ class Frontend {
 						<?php endforeach; ?>
 					</select>
 				</div>
+				<?php endif; ?>
 
 				<button type="submit" class="cep-btn cep-btn--primary cep-job-filter__submit"><?php esc_html_e( 'Filter', 'content-engine-pro' ); ?></button>
 			</div>
@@ -582,6 +616,19 @@ class Frontend {
 	 * @param string $meta_key
 	 * @return string[]
 	 */
+	/**
+	 * Feed names stored as the company when a listing names none. They are
+	 * not employers, so the company dropdown leaves them out.
+	 *
+	 * @return string[]
+	 */
+	public static function job_source_labels(): array {
+		return (array) apply_filters(
+			'cep_job_source_labels',
+			[ 'WordPress Jobs', 'WP Remote Work', 'Remote OK', 'We Work Remotely', 'Working Nomads', 'Jobspresso', 'Remotive', 'Authentic Jobs', 'WP Hired', 'Curated', 'jobposter' ]
+		);
+	}
+
 	private function get_job_meta_values( string $meta_key ): array {
 		static $cache = [];
 		if ( isset( $cache[ $meta_key ] ) ) {
