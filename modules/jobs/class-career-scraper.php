@@ -171,6 +171,16 @@ class CareerScraper {
 		$dom->loadHTML( mb_convert_encoding( $body, 'HTML-ENTITIES', 'UTF-8' ), LIBXML_NOERROR | LIBXML_NOWARNING );
 		$xpath = new \DOMXPath( $dom );
 
+		// jobs.wordpress.net: the description alone. Short posts are real there, so no
+		// minimum length (falling through to <main> took the sidebar and candidate cards).
+		$wporg = $xpath->query( '//*[contains(@class,"job-detail__body")]' );
+		if ( $wporg && $wporg->length ) {
+			$html = self::inner_html( $wporg->item( 0 ) );
+			if ( strlen( trim( wp_strip_all_tags( $html ) ) ) > 20 ) {
+				return $html;
+			}
+		}
+
 		// Explicit job-body containers, in priority order.
 		$candidates = [
 			// Breakdance sites (wpremotework.com): the first rich-text block is the job body.

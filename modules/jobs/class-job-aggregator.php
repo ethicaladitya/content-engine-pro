@@ -185,7 +185,11 @@ class JobAggregator {
 		foreach ( $xml->channel->item ?? [] as $item ) {
 			$title    = html_entity_decode( (string) $item->title, ENT_QUOTES, 'UTF-8' );
 			$link     = (string) $item->link;
-			$desc     = self::clean_description( (string) $item->description );
+			// content:encoded carries the full post (jobs.wordpress.net); description is
+			// only a teaser there. We Work Remotely puts the full HTML in description.
+			$full     = trim( (string) $item->children( 'content', true )->encoded );
+			$raw_desc = '' !== $full ? $full : (string) $item->description;
+			$desc     = self::clean_description( $raw_desc );
 			$pub_date = (string) $item->pubDate;
 
 			if ( empty( $title ) || empty( $link ) ) {
@@ -204,6 +208,7 @@ class JobAggregator {
 				'title'       => sanitize_text_field( $title ),
 				'url'         => esc_url_raw( $link ),
 				'description' => sanitize_textarea_field( $desc ),
+				'description_html' => self::description_html( $raw_desc ),
 				'company'     => sanitize_text_field( $company ),
 				'location'    => sanitize_text_field( $location ),
 				'pub_date'    => sanitize_text_field( $pub_date ),
@@ -228,7 +233,8 @@ class JobAggregator {
 					continue;
 				}
 
-				$desc    = self::clean_description( (string) $entry->summary );
+				$raw_desc = '' !== trim( (string) $entry->content ) ? (string) $entry->content : (string) $entry->summary;
+				$desc    = self::clean_description( $raw_desc );
 				$company = self::extract_company( $title, $desc, $entry );
 				$location = self::extract_location( $title, $desc, $entry );
 				$title    = self::strip_company_prefix( $title, $company );
@@ -237,6 +243,7 @@ class JobAggregator {
 					'title'       => sanitize_text_field( $title ),
 					'url'         => esc_url_raw( $link ),
 					'description' => sanitize_textarea_field( $desc ),
+					'description_html' => self::description_html( $raw_desc ),
 					'company'     => sanitize_text_field( $company ),
 					'location'    => sanitize_text_field( $location ),
 					'pub_date'    => sanitize_text_field( (string) $entry->updated ),
@@ -503,6 +510,21 @@ PROMPT
 	 * Build minimal formatted job without AI (fallback).
 	 */
 	private static function minimal_format( array $listing ): array {
+		// The feed's own structure (paragraphs, lists, headings) when it has one.
+		$html = (string) ( $listing['description_html'] ?? '' );
+		if ( mb_strlen( trim( wp_strip_all_tags( $html ) ) ) >= 200 ) {
+			return [
+				'title'    => $listing['title'],
+				'content'  => $html,
+				'excerpt'  => self::safe_truncate( (string) $listing['description'], 200 ),
+				'company'  => $listing['company'],
+				'location' => $listing['location'],
+				'job_type' => '',
+				'salary'   => '',
+				'tags'     => [],
+			];
+		}
+
 		$content = '';
 
 		// Split the cleaned description into real paragraphs (blank-line
@@ -783,6 +805,9 @@ PROMPT
 		foreach ( $m as $row ) {
 			$key = strtolower( trim( html_entity_decode( $row[1], ENT_QUOTES, 'UTF-8' ) ) );
 			$val = trim( html_entity_decode( $row[2], ENT_QUOTES, 'UTF-8' ) );
+			if ( 'budget' === $key && ! preg_match( '/\d/', $val ) ) {
+				continue; // "Not sure we have to explain..." is not a budget.
+			}
 			if ( isset( $map[ $key ] ) && '' !== $val && ! in_array( strtolower( $val ), [ 'n/a', 'na', '-', 'none' ], true ) ) {
 				$out[ $map[ $key ] ] = mb_substr( $val, 0, 120 );
 			}
@@ -851,6 +876,82 @@ PROMPT
 			clean_post_cache( $id );
 			$updated++;
 			sleep( 1 );
+		}
+		return $updated;
+	}
+
+	/**
+	 * A feed's job description as safe, structured HTML: paragraphs, lists,
+	 * headings (h2-h4), emphasis and links only. Layout wrappers (div, span,
+	 * table) are dropped, a paragraph that is only bold text becomes an h3, and
+	 * empty paragraphs go.
+	 *
+	 * @param string $raw Feed HTML (SimpleXML has already decoded the entities).
+	 * @return string
+	 */
+	public static function description_html( string $raw ): string {
+		$h = (string) preg_replace( '#<(script|style|noscript|iframe|form)\b[^>]*>.*?</\1>#is', '', $raw );
+		$h = (string) preg_replace( '#</?(?:div|section|article|header|footer|table|thead|tbody|tr|td|th|figure|figcaption)\b[^>]*>#i', "\n\n", $h );
+		$h = (string) preg_replace( '#</?(?:span|font|u|small|big|center|label)\b[^>]*>#i', '', $h );
+		$h = (string) preg_replace( '#<(/?)h1\b[^>]*>#i', '<$1h2>', $h );
+		$h = (string) preg_replace( '#<(/?)h[56]\b[^>]*>#i', '<$1h4>', $h );
+		$h = wp_kses(
+			$h,
+			[
+				'p' => [], 'br' => [], 'ul' => [], 'ol' => [], 'li' => [], 'strong' => [], 'b' => [], 'em' => [], 'i' => [],
+				'h2' => [], 'h3' => [], 'h4' => [], 'blockquote' => [], 'a' => [ 'href' => true ],
+			]
+		);
+		$h = str_replace( [ '&nbsp;', "\xC2\xA0" ], ' ', $h );
+		$h = wpautop( trim( $h ) );
+		// <p><strong>About the role</strong></p> reads as a heading; make it one.
+		$h = (string) preg_replace( '#<p>\s*<(strong|b)>\s*([^<]{2,80}?)\s*:?\s*</\1>\s*:?\s*</p>#i', '<h3>$2</h3>', $h );
+		$h = (string) preg_replace( '#<p>(?:\s|<br\s*/?>)*</p>#i', '', $h );
+		$h = (string) preg_replace( '#(<br\s*/?>\s*){2,}#i', '<br />', $h );
+		$h = (string) preg_replace( "/\n{2,}/", "\n", $h );
+		// Links open the source in a new tab and pass no ranking signal.
+		$h = (string) preg_replace( '#<a href=#i', '<a rel="nofollow noopener" target="_blank" href=', $h );
+		return trim( $h );
+	}
+
+	/**
+	 * Replace published jobs' descriptions with the structured HTML from the
+	 * feeds they still appear in. Only when the new text is at least 90% as
+	 * long as the old (a feed teaser never replaces a full description).
+	 *   wp eval 'var_dump( ContentEnginePro\Jobs\JobAggregator::refresh_descriptions() );'
+	 *
+	 * @return int Jobs updated.
+	 */
+	public static function refresh_descriptions(): int {
+		$niche = NicheManager::get_active();
+		$by_url = [];
+		foreach ( (array) ( $niche['job_sources'] ?? [] ) as $feed_url ) {
+			foreach ( self::parse_feed( $feed_url ) as $item ) {
+				$by_url[ untrailingslashit( (string) $item['url'] ) ] = (string) ( $item['description_html'] ?? '' );
+			}
+			sleep( 2 );
+		}
+		$ids = get_posts( [
+			'post_type'      => Settings::get( 'jobs_cpt_slug', 'job' ),
+			'post_status'    => 'publish',
+			'posts_per_page' => 300,
+			'fields'         => 'ids',
+			'no_found_rows'  => true,
+		] );
+		$updated = 0;
+		foreach ( $ids as $id ) {
+			$url  = untrailingslashit( (string) get_post_meta( $id, '_cep_job_url', true ) );
+			$html = $by_url[ $url ] ?? '';
+			if ( '' === $html ) {
+				continue;
+			}
+			$old = mb_strlen( trim( wp_strip_all_tags( (string) get_post_field( 'post_content', $id ) ) ) );
+			$new = mb_strlen( trim( wp_strip_all_tags( $html ) ) );
+			if ( $new < 0.9 * $old || $new < 100 ) {
+				continue;
+			}
+			wp_update_post( wp_slash( [ 'ID' => $id, 'post_content' => $html ] ) );
+			$updated++;
 		}
 		return $updated;
 	}
