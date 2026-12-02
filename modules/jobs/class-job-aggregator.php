@@ -540,6 +540,8 @@ PROMPT
 		$author_id = (int) Settings::get( 'default_author_id', 1 );
 		$status    = Settings::is_enabled( 'auto_publish' ) ? 'publish' : 'draft';
 
+		$formatted = self::with_wporg_details( $listing, $formatted );
+
 		$post_id = wp_insert_post( apply_filters( 'cep_job_post_args', [
 			'post_title'   => sanitize_text_field( $formatted['title'] ),
 			// Slug: prefix the company name so URLs read /jobs/{company}-{role}/.
@@ -665,7 +667,8 @@ PROMPT
 		foreach ( [ 'creator', 'author' ] as $tag ) {
 			if ( isset( $item->children( 'dc', true )->$tag ) ) {
 				$v = (string) $item->children( 'dc', true )->$tag;
-				if ( trim( $v ) ) {
+				// jobs.wordpress.net posts every listing as the account "jobposter".
+				if ( trim( $v ) && 'jobposter' !== strtolower( trim( $v ) ) ) {
 					return trim( strip_tags( $v ) );
 				}
 			}
@@ -758,6 +761,98 @@ PROMPT
 			Logger::log( "Job enrich: filled {$enriched} descriptions", 'info', 'job_aggregator' );
 		}
 		return $enriched;
+	}
+
+	/**
+	 * Company, job type and budget from a jobs.wordpress.net job page's sidebar
+	 * ("Company", "Job Type", "Budget"). The feed carries none of them: its
+	 * dc:creator is always the posting account, "jobposter".
+	 *
+	 * @param string $html Job page HTML.
+	 * @return array{company:string,job_type:string,salary:string}
+	 */
+	public static function parse_wporg_job_details( string $html ): array {
+		$out = [ 'company' => '', 'job_type' => '', 'salary' => '' ];
+		$map = [ 'company' => 'company', 'job type' => 'job_type', 'budget' => 'salary' ];
+		preg_match_all(
+			'#job-sidebar__detail-label">\s*([^<]+?)\s*</span>\s*<span class="job-sidebar__detail-value">\s*([^<]*?)\s*</span>#',
+			$html,
+			$m,
+			PREG_SET_ORDER
+		);
+		foreach ( $m as $row ) {
+			$key = strtolower( trim( html_entity_decode( $row[1], ENT_QUOTES, 'UTF-8' ) ) );
+			$val = trim( html_entity_decode( $row[2], ENT_QUOTES, 'UTF-8' ) );
+			if ( isset( $map[ $key ] ) && '' !== $val && ! in_array( strtolower( $val ), [ 'n/a', 'na', '-', 'none' ], true ) ) {
+				$out[ $map[ $key ] ] = mb_substr( $val, 0, 120 );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * For a jobs.wordpress.net listing, fill company, job type and salary from
+	 * its job page. One request per new listing; on any failure the listing
+	 * keeps what it had.
+	 *
+	 * @param array $listing   Parsed feed listing (url, company).
+	 * @param array $formatted Formatted job (company, job_type, salary).
+	 * @return array $formatted, possibly with company/job_type/salary filled.
+	 */
+	private static function with_wporg_details( array $listing, array $formatted ): array {
+		$url = (string) ( $listing['url'] ?? '' );
+		if ( 'jobs.wordpress.net' !== wp_parse_url( $url, PHP_URL_HOST ) ) {
+			return $formatted;
+		}
+		$response = wp_remote_get( $url, [ 'timeout' => 10, 'redirection' => 3 ] );
+		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			return $formatted;
+		}
+		$details = self::parse_wporg_job_details( (string) wp_remote_retrieve_body( $response ) );
+		foreach ( [ 'company', 'job_type', 'salary' ] as $key ) {
+			if ( '' !== $details[ $key ] ) {
+				$formatted[ $key ] = $details[ $key ];
+			}
+		}
+		return $formatted;
+	}
+
+	/**
+	 * Backfill company, job type and salary for published jobs.wordpress.net
+	 * jobs whose company is still a feed name. Meta only: slugs stay as they
+	 * are (live URLs). Run with:
+	 *   wp eval 'var_dump( ContentEnginePro\Jobs\JobAggregator::backfill_wporg_details() );'
+	 *
+	 * @return int Jobs updated.
+	 */
+	public static function backfill_wporg_details(): int {
+		$ids = get_posts( [
+			'post_type'      => Settings::get( 'jobs_cpt_slug', 'job' ),
+			'post_status'    => 'publish',
+			'posts_per_page' => 100,
+			'fields'         => 'ids',
+			'no_found_rows'  => true,
+			'meta_query'     => [ [ 'key' => '_cep_job_company', 'value' => [ 'jobposter', 'WordPress Jobs' ], 'compare' => 'IN' ] ],
+		] );
+		$updated = 0;
+		foreach ( $ids as $id ) {
+			$url = (string) get_post_meta( $id, '_cep_job_url', true );
+			$f   = self::with_wporg_details( [ 'url' => $url ], [ 'company' => '', 'job_type' => '', 'salary' => '' ] );
+			if ( '' === $f['company'] ) {
+				continue;
+			}
+			update_post_meta( $id, '_cep_job_company', sanitize_text_field( $f['company'] ) );
+			if ( '' !== $f['job_type'] ) {
+				update_post_meta( $id, '_cep_job_type', sanitize_text_field( $f['job_type'] ) );
+			}
+			if ( '' !== $f['salary'] && '' === (string) get_post_meta( $id, '_cep_job_salary', true ) ) {
+				update_post_meta( $id, '_cep_job_salary', sanitize_text_field( $f['salary'] ) );
+			}
+			clean_post_cache( $id );
+			$updated++;
+			sleep( 1 );
+		}
+		return $updated;
 	}
 
 	/**

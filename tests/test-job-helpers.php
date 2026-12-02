@@ -35,6 +35,25 @@ cep_t( '6sense' === $company( '6sense: Staff Security Engineer – AppSec' ) );
 cep_t( 'Salesloft' === $company( 'Salesloft: HR Enablement Lead' ) );
 cep_t( '' === $company( 'Senior Systems Engineer' ) );
 cep_t( '' === $company( 'remote work: senior engineer' ) );
+// jobs.wordpress.net's posting account is not the employer.
+$wporg_item = new SimpleXMLElement( '<item xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>jobposter</dc:creator></item>' );
+$m = new ReflectionMethod( JobAggregator::class, 'extract_company' );
+$m->setAccessible( true );
+cep_t( '' === $m->invoke( null, 'WordPress Theme & Plugin Developer', '', $wporg_item ) );
+
+// jobs.wordpress.net job page sidebar.
+$side = '<h3>Job Details</h3><div class="job-sidebar__detail"><span class="job-sidebar__detail-label">Company</span>
+	<span class="job-sidebar__detail-value">
+	Steward Web Development					</span></div><div class="job-sidebar__detail">
+	<span class="job-sidebar__detail-label">Job Type</span><span class="job-sidebar__detail-value">Full Time</span></div>
+	<div class="job-sidebar__detail"><span class="job-sidebar__detail-label">Location</span><span class="job-sidebar__detail-value">N/A</span></div>
+	<div class="job-sidebar__detail"><span class="job-sidebar__detail-label">Budget</span><span class="job-sidebar__detail-value">4,800-5,600 USD / Month</span></div>';
+$d = JobAggregator::parse_wporg_job_details( $side );
+cep_t( 'Steward Web Development' === $d['company'] && 'Full Time' === $d['job_type'] && '4,800-5,600 USD / Month' === $d['salary'] );
+$d = JobAggregator::parse_wporg_job_details( '<span class="job-sidebar__detail-label">Budget</span><span class="job-sidebar__detail-value">N/A</span>' );
+cep_t( '' === $d['salary'] && '' === $d['company'] );
+$d = JobAggregator::parse_wporg_job_details( '<span class="job-sidebar__detail-label">Company</span><span class="job-sidebar__detail-value">A &amp; B Ltd</span>' );
+cep_t( 'A & B Ltd' === $d['company'] );
 
 cep_t( JobAggregator::build_job_slug( 'Salesloft', 'Salesloft: HR Enablement Lead' ) === 'salesloft-hr-enablement-lead' );
 cep_t( JobAggregator::build_job_slug( 'Salesloft', 'HR Enablement Lead' ) === 'salesloft-hr-enablement-lead' );
