@@ -105,3 +105,16 @@ cep_t( 3 === substr_count( $t, '<p>' ) && false === strpos( $t, 'Apply for this 
 cep_t( '<p>Short' . "\n" . 'line</p>' === \ContentEnginePro\Frontend\Frontend::tidy_job_html( '<p>Short' . "\n" . 'line</p>' ) );
 
 echo "ok\n";
+
+// applicantLocationRequirements: only a real Country, never "Remote" or a region
+// (Google: "Invalid object type for field 'applicantLocationRequirements'").
+$applicant = static function ( string $loc, string $country ): array {
+	$m = new ReflectionMethod( \ContentEnginePro\Publisher\SchemaInjector::class, 'build_applicant_location' );
+	if ( PHP_VERSION_ID < 80100 ) { $m->setAccessible( true ); }
+	$o = ( new ReflectionClass( \ContentEnginePro\Publisher\SchemaInjector::class ) )->newInstanceWithoutConstructor();
+	return $m->invoke( $o, $loc, $country );
+};
+cep_t( [ '@type' => 'Country', 'name' => 'US' ] === $applicant( 'Remote, USA', 'US' ) );
+cep_t( [] === $applicant( 'Remote', '' ) );
+cep_t( [] === $applicant( 'Remote - EMEA', '' ) );
+cep_t( [] === $applicant( '', '' ) );
