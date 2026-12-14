@@ -258,7 +258,7 @@ class SchemaInjector {
 
             if ( $remote || ! $address ) {
                 $schema['jobLocationType'] = 'TELECOMMUTE';
-                $applicant = $this->build_applicant_location( $loc, $country );
+                $applicant = $this->build_applicant_location( $loc, $country, (array) get_post_meta( $id, '_cep_job_countries', true ) );
                 if ( $applicant ) {
                     $schema['applicantLocationRequirements'] = $applicant;
                 }
@@ -286,8 +286,8 @@ class SchemaInjector {
         }
 
         /**
-         * Where applicants of a remote role may live, or [] when the listing
-         * names no country.
+         * Where applicants of a remote role may live, or [] when neither the
+         * source nor the location names a country.
          *
          * Google accepts only real places here (a Country; "at least one
          * country is required") and marks an item invalid for any other
@@ -295,11 +295,16 @@ class SchemaInjector {
          * sent (Search Console, 2026-12-13: "Invalid object type for field
          * 'applicantLocationRequirements'"). A missing field is only a
          * recommendation warning, and we don't guess a country the listing
-         * doesn't state.
+         * doesn't state. $countries comes from the source (`_cep_job_countries`).
          */
-        private function build_applicant_location( string $loc, string $country ): array {
-            $node = $country ? [ '@type' => 'Country', 'name' => $country ] : [];
-            $node = apply_filters( 'cep_job_applicant_location', $node, $loc, $country );
+        private function build_applicant_location( string $loc, string $country, array $countries = [] ): array {
+            $countries = array_values( array_filter( array_map( 'strval', $countries ), 'strlen' ) );
+            if ( ! $countries && $country ) {
+                $countries = [ $country ];
+            }
+            $nodes = array_map( static fn( $c ) => [ '@type' => 'Country', 'name' => $c ], $countries );
+            $node  = 1 === count( $nodes ) ? $nodes[0] : $nodes;
+            $node  = apply_filters( 'cep_job_applicant_location', $node, $loc, $country );
             return is_array( $node ) ? $node : [];
         }
 
