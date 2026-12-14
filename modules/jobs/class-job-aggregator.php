@@ -211,6 +211,7 @@ class JobAggregator {
 				'description_html' => self::description_html( $raw_desc ),
 				'company'     => sanitize_text_field( $company ),
 				'location'    => sanitize_text_field( $location ),
+				'countries'   => self::feed_countries( (string) $item->country, (string) $item->region ),
 				'pub_date'    => sanitize_text_field( $pub_date ),
 				'source_url'  => $feed_url,
 				'hash'        => md5( $title . $link ),
@@ -585,6 +586,10 @@ PROMPT
 		update_post_meta( $post_id, '_cep_job_type', sanitize_text_field( $formatted['job_type'] ?? '' ) );
 		update_post_meta( $post_id, '_cep_job_salary', sanitize_text_field( $formatted['salary'] ?? '' ) );
 		update_post_meta( $post_id, '_cep_job_url', esc_url_raw( $listing['url'] ) );
+		$countries = $formatted['countries'] ?? ( $listing['countries'] ?? [] );
+		if ( $countries ) {
+			update_post_meta( $post_id, '_cep_job_countries', array_map( 'sanitize_text_field', $countries ) );
+		}
 		// Flag thin jobs (careers-page links, feeds that only carry a teaser) so the enrich
 		// cron fetches the full description. Content always holds the apply link, so test
 		// the source description, not the content.
@@ -794,8 +799,8 @@ PROMPT
 	 * @return array{company:string,job_type:string,salary:string}
 	 */
 	public static function parse_wporg_job_details( string $html ): array {
-		$out = [ 'company' => '', 'job_type' => '', 'salary' => '' ];
-		$map = [ 'company' => 'company', 'job type' => 'job_type', 'budget' => 'salary' ];
+		$out = [ 'company' => '', 'job_type' => '', 'salary' => '', 'location' => '' ];
+		$map = [ 'company' => 'company', 'job type' => 'job_type', 'budget' => 'salary', 'location' => 'location' ];
 		preg_match_all(
 			'#job-sidebar__detail-label">\s*([^<]+?)\s*</span>\s*<span class="job-sidebar__detail-value">\s*([^<]*?)\s*</span>#',
 			$html,
@@ -838,6 +843,11 @@ PROMPT
 			if ( '' !== $details[ $key ] ) {
 				$formatted[ $key ] = $details[ $key ];
 			}
+		}
+		// Free text there: use it only when it is exactly a country we know.
+		$code = self::country_code( $details['location'] );
+		if ( '' !== $code ) {
+			$formatted['countries'] = [ $code ];
 		}
 		return $formatted;
 	}
@@ -912,6 +922,108 @@ PROMPT
 		// Links open the source in a new tab and pass no ranking signal.
 		$h = (string) preg_replace( '#<a href=#i', '<a rel="nofollow noopener" target="_blank" href=', $h );
 		return trim( $h );
+	}
+
+	/**
+	 * Countries where applicants may live, from We Work Remotely's feed fields.
+	 *
+	 * `<country>` lists the countries the role is open to, each after its flag
+	 * ("🇵🇱 Poland and 🇬🇧 United Kingdom of ..."); when it is empty, a region
+	 * that names one country ("USA Only") is used. Regions such as "Europe Only"
+	 * or "Anywhere in the World" name no country and give none: we never guess.
+	 *
+	 * @return string[] ISO 3166-1 alpha-2 codes, or the source's country name
+	 *                  when it isn't in our table.
+	 */
+	public static function feed_countries( string $country, string $region ): array {
+		$out   = [];
+		$parts = preg_split( '/[\x{1F1E6}-\x{1F1FF}]{2}/u', html_entity_decode( $country, ENT_QUOTES, 'UTF-8' ) );
+		foreach ( (array) $parts as $part ) {
+			$name = trim( preg_replace( '/\s*(,|\band\b)\s*$/u', '', trim( (string) $part ) ) );
+			if ( '' === $name ) {
+				continue;
+			}
+			$out[] = self::country_code( $name ) ?: mb_substr( $name, 0, 60 );
+		}
+		if ( ! $out ) {
+			$single = [ 'usa only' => 'US', 'uk only' => 'GB', 'canada only' => 'CA' ];
+			$key    = strtolower( trim( $region ) );
+			if ( isset( $single[ $key ] ) ) {
+				$out[] = $single[ $key ];
+			}
+		}
+		return array_values( array_unique( $out ) );
+	}
+
+	/**
+	 * ISO 3166-1 alpha-2 code for an English country name, or '' when the
+	 * text is not exactly a country we know.
+	 */
+	public static function country_code( string $name ): string {
+		static $map = [
+			'united states' => 'US', 'united states of america' => 'US', 'usa' => 'US', 'us' => 'US',
+			'united kingdom' => 'GB', 'united kingdom of great britain and northern ireland' => 'GB', 'uk' => 'GB',
+			'canada' => 'CA', 'mexico' => 'MX', 'brazil' => 'BR', 'argentina' => 'AR', 'chile' => 'CL',
+			'colombia' => 'CO', 'peru' => 'PE', 'uruguay' => 'UY', 'costa rica' => 'CR', 'ireland' => 'IE',
+			'germany' => 'DE', 'france' => 'FR', 'spain' => 'ES', 'portugal' => 'PT', 'italy' => 'IT',
+			'netherlands' => 'NL', 'belgium' => 'BE', 'luxembourg' => 'LU', 'switzerland' => 'CH',
+			'austria' => 'AT', 'poland' => 'PL', 'czechia' => 'CZ', 'czech republic' => 'CZ', 'slovakia' => 'SK',
+			'hungary' => 'HU', 'romania' => 'RO', 'bulgaria' => 'BG', 'greece' => 'GR', 'croatia' => 'HR',
+			'serbia' => 'RS', 'slovenia' => 'SI', 'ukraine' => 'UA', 'estonia' => 'EE', 'latvia' => 'LV',
+			'lithuania' => 'LT', 'denmark' => 'DK', 'sweden' => 'SE', 'norway' => 'NO', 'finland' => 'FI',
+			'iceland' => 'IS', 'türkiye' => 'TR', 'turkey' => 'TR', 'israel' => 'IL', 'united arab emirates' => 'AE',
+			'saudi arabia' => 'SA', 'egypt' => 'EG', 'south africa' => 'ZA', 'nigeria' => 'NG', 'kenya' => 'KE',
+			'india' => 'IN', 'pakistan' => 'PK', 'bangladesh' => 'BD', 'sri lanka' => 'LK', 'nepal' => 'NP',
+			'singapore' => 'SG', 'malaysia' => 'MY', 'thailand' => 'TH', 'vietnam' => 'VN', 'viet nam' => 'VN',
+			'philippines' => 'PH', 'indonesia' => 'ID', 'japan' => 'JP', 'south korea' => 'KR',
+			'korea, republic of' => 'KR', 'china' => 'CN', 'taiwan' => 'TW', 'hong kong' => 'HK',
+			'australia' => 'AU', 'new zealand' => 'NZ',
+		];
+		return $map[ strtolower( trim( $name ) ) ] ?? '';
+	}
+
+	/**
+	 * Fill `_cep_job_countries` on published jobs from their source: the
+	 * active niche's feeds (matched by job URL) and jobs.wordpress.net pages.
+	 * Jobs that already have it, or whose source names no country, are left
+	 * alone. Run with:
+	 *   wp eval 'var_dump( ContentEnginePro\Jobs\JobAggregator::backfill_countries() );'
+	 *
+	 * @return int Jobs updated.
+	 */
+	public static function backfill_countries(): int {
+		$by_url = [];
+		foreach ( (array) ( NicheManager::get_active()['job_sources'] ?? [] ) as $feed_url ) {
+			foreach ( self::parse_feed( $feed_url ) as $item ) {
+				if ( ! empty( $item['countries'] ) ) {
+					$by_url[ untrailingslashit( (string) $item['url'] ) ] = $item['countries'];
+				}
+			}
+			sleep( 2 );
+		}
+		$ids = get_posts( [
+			'post_type'      => Settings::get( 'jobs_cpt_slug', 'job' ),
+			'post_status'    => 'publish',
+			'posts_per_page' => 500,
+			'fields'         => 'ids',
+			'no_found_rows'  => true,
+		] );
+		$updated = 0;
+		foreach ( $ids as $id ) {
+			if ( get_post_meta( $id, '_cep_job_countries', true ) ) {
+				continue;
+			}
+			$url       = (string) get_post_meta( $id, '_cep_job_url', true );
+			$countries = $by_url[ untrailingslashit( $url ) ] ?? [];
+			if ( ! $countries && 'jobs.wordpress.net' === wp_parse_url( $url, PHP_URL_HOST ) ) {
+				$countries = self::with_wporg_details( [ 'url' => $url ], [] )['countries'] ?? [];
+			}
+			if ( $countries ) {
+				update_post_meta( $id, '_cep_job_countries', array_map( 'sanitize_text_field', $countries ) );
+				$updated++;
+			}
+		}
+		return $updated;
 	}
 
 	/**

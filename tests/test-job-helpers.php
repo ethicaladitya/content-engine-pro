@@ -118,3 +118,21 @@ cep_t( [ '@type' => 'Country', 'name' => 'US' ] === $applicant( 'Remote, USA', '
 cep_t( [] === $applicant( 'Remote', '' ) );
 cep_t( [] === $applicant( 'Remote - EMEA', '' ) );
 cep_t( [] === $applicant( '', '' ) );
+cep_t( [ [ '@type' => 'Country', 'name' => 'BR' ], [ '@type' => 'Country', 'name' => 'AR' ] ] === ( static function () {
+	$m = new ReflectionMethod( \ContentEnginePro\Publisher\SchemaInjector::class, 'build_applicant_location' );
+	if ( PHP_VERSION_ID < 80100 ) { $m->setAccessible( true ); }
+	return $m->invoke( ( new ReflectionClass( \ContentEnginePro\Publisher\SchemaInjector::class ) )->newInstanceWithoutConstructor(), 'Remote', '', [ 'BR', 'AR' ] );
+} )() );
+
+// Countries from We Work Remotely's <country>/<region> and jobs.wordpress.net's Location.
+cep_t( [ 'US' ] === JobAggregator::feed_countries( '🇺🇸 United States of America', 'Anywhere in the World' ) );
+cep_t( [ 'PL', 'GB' ] === JobAggregator::feed_countries( '🇵🇱 Poland and 🇬🇧 United Kingdom of Great Britain and Northern Ireland', 'Anywhere in the World' ) );
+cep_t( [ 'TR' ] === JobAggregator::feed_countries( '🇹🇷 Türkiye', '' ) );
+cep_t( [ 'BA' ] !== JobAggregator::feed_countries( '🇧🇦 Bosnia and Herzegovina', '' ) && [ 'Bosnia and Herzegovina' ] === JobAggregator::feed_countries( '🇧🇦 Bosnia and Herzegovina', '' ) );
+cep_t( [ 'US' ] === JobAggregator::feed_countries( '', 'USA Only' ) );
+cep_t( [ 'GB' ] === JobAggregator::feed_countries( '', 'UK Only' ) );
+cep_t( [] === JobAggregator::feed_countries( '', 'Europe Only' ) );
+cep_t( [] === JobAggregator::feed_countries( '', 'Anywhere in the World' ) );
+cep_t( 'AU' === JobAggregator::country_code( 'Australia' ) && '' === JobAggregator::country_code( 'N/A' ) && '' === JobAggregator::country_code( 'Remote - South Asia' ) );
+$d = JobAggregator::parse_wporg_job_details( '<span class="job-sidebar__detail-label">Location</span><span class="job-sidebar__detail-value">Australia</span>' );
+cep_t( 'Australia' === $d['location'] );
