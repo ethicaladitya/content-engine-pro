@@ -220,8 +220,8 @@ class SchemaInjector {
             $desc    = wp_trim_words( wp_strip_all_tags( $desc ), 400 );
 
             // A listing with no location at all is treated as remote: this is a
-            // remote-jobs board, and Google needs either a jobLocation with an
-            // address or TELECOMMUTE + applicantLocationRequirements.
+            // remote-jobs board: TELECOMMUTE, plus applicantLocationRequirements
+            // when the listing names a country.
             $remote  = '' === trim( $loc ) || (bool) preg_match( '/\bremote\b/i', $loc . ' ' . ($type ?: '') . ' ' . get_the_title( $id ) );
             $country = $this->derive_country( $loc );
 
@@ -258,7 +258,10 @@ class SchemaInjector {
 
             if ( $remote || ! $address ) {
                 $schema['jobLocationType'] = 'TELECOMMUTE';
-                $schema['applicantLocationRequirements'] = $this->build_applicant_location( $loc, $country );
+                $applicant = $this->build_applicant_location( $loc, $country );
+                if ( $applicant ) {
+                    $schema['applicantLocationRequirements'] = $applicant;
+                }
             }
             $base_salary = $this->build_salary( $salary, $country );
             if ( $base_salary ) {
@@ -283,21 +286,21 @@ class SchemaInjector {
         }
 
         /**
-         * Where applicants of a remote role may live. Google needs this (or a
-         * jobLocation) on every TELECOMMUTE posting: use the ISO country when
-         * known, a named region (Europe, APAC, ...) when given, else
-         * "Remote" (e.g. "Remote", "Worldwide", "Anywhere") since the
-         * listing states no restriction.
+         * Where applicants of a remote role may live, or [] when the listing
+         * names no country.
+         *
+         * Google accepts only real places here (a Country; "at least one
+         * country is required") and marks an item invalid for any other
+         * object, so "Remote", "Worldwide" or a region such as EMEA are never
+         * sent (Search Console, 2026-12-13: "Invalid object type for field
+         * 'applicantLocationRequirements'"). A missing field is only a
+         * recommendation warning, and we don't guess a country the listing
+         * doesn't state.
          */
         private function build_applicant_location( string $loc, string $country ): array {
-            if ( $country ) {
-                $node = [ '@type' => 'Country', 'name' => $country ];
-            } elseif ( preg_match( '/\b(EMEA|APAC|LATAM|EU|Europe|Asia|Americas|North America|South America|Africa|Middle East)\b/i', $loc, $m ) ) {
-                $node = [ '@type' => 'AdministrativeArea', 'name' => $m[1] ];
-            } else {
-                $node = [ '@type' => 'AdministrativeArea', 'name' => 'Remote' ];
-            }
-            return apply_filters( 'cep_job_applicant_location', $node, $loc, $country );
+            $node = $country ? [ '@type' => 'Country', 'name' => $country ] : [];
+            $node = apply_filters( 'cep_job_applicant_location', $node, $loc, $country );
+            return is_array( $node ) ? $node : [];
         }
 
         /**
